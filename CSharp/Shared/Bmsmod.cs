@@ -1,17 +1,11 @@
 ﻿using System;
 using System.Linq;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.Reflection;
 using System.Reflection.Emit;
-using System.Runtime.CompilerServices;
-using Microsoft.Xna.Framework;
 using HarmonyLib;
-using FarseerPhysics;
 using Barotrauma;
-using Barotrauma.Extensions;
 using Barotrauma.Items.Components;
-using static Barotrauma.AIObjectiveFindSafety;
 
 namespace NFF_Harmony
 {
@@ -41,182 +35,85 @@ namespace NFF_Harmony
         public void PreInitPatching() { }
         public void Initialize() { }
 
-        [HarmonyPatch(typeof(Barotrauma.Items.Components.Projectile))]
-        [HarmonyPatch(nameof(Barotrauma.Items.Components.Projectile.ShouldIgnoreCharacterCollision))]
+        /// <summary>
+        /// Which characters a projectile fired by <paramref name="shooter"/> flies through.
+        /// Shared by the projectile collision patch and the bot line-of-fire check, so bots
+        /// only hold fire for characters their shots would actually hit.
+        /// </summary>
+        internal static bool ProjectilePassesThrough(Character shooter, Character target)
+        {
+            // Dead monsters: projectiles fly through their corpses (return false to disable corpse penetration)
+            if (target.IsDead && target.TeamID == CharacterTeamType.None) { return true; }
+
+            // Live characters on the shooter's team: no friendly fire (return false to enable friendly fire)
+            if (!target.IsDead && shooter.TeamID == target.TeamID) { return true; }
+
+            // Defense bots are treated as crew (return false to be able to shoot them)
+            if (target.SpeciesName.Value.Equals("defensebot", StringComparison.OrdinalIgnoreCase)) { return true; }
+
+            return false;
+        }
+
+        [HarmonyPatch(typeof(Projectile), nameof(Projectile.ShouldIgnoreCharacterCollision))]
         public static class Patch_ShouldIgnoreCharacterCollision
         {
             static void Postfix(ref bool __result, Projectile __instance, Character character)
             {
                 if (__result || __instance?.User == null || character == null) return;
 
-                // Skip dead monsters (projectiles fly through their corpses)
-                if (character.IsDead && character.TeamID == CharacterTeamType.None)
+                if (ProjectilePassesThrough(__instance.User, character))
                 {
-                    __result = true; // set to false to disable corpse penetration
-                    return;
-                }
-
-                // Ignore live characters on the same team (e.g. friendly fire prevention)
-                if (!character.IsDead && __instance.User.TeamID == character.TeamID)
-                {
-                    __result = true; // set to false to enable friendly fire
-                }
-
-                // Ignore defence bot as if it's a your crew
-                if (character.SpeciesName.Value.Equals("defensebot", StringComparison.OrdinalIgnoreCase))
-                {
-                    __result = true; // set to false to shot defence bot
+                    __result = true;
                 }
             }
         }
 
+        /// <summary>
+        /// Vanilla bots won't fire while a friendly character is in the line of fire. Since our projectiles
+        /// pass through teammates, this swaps that one check in AIObjectiveCombat.Attack so it only counts
+        /// characters the shot would actually hit. The rest of Attack stays vanilla, so it keeps working
+        /// when the game changes that method.
+        /// </summary>
         [HarmonyPatch(typeof(AIObjectiveCombat), nameof(AIObjectiveCombat.Attack))]
         public static class Patch_Attack
         {
-            static bool Prefix(AIObjectiveCombat __instance, float deltaTime)
+            private static readonly MethodInfo isFriendly = AccessTools.Method(
+                typeof(HumanAIController), nameof(HumanAIController.IsFriendly), new[] { typeof(Character), typeof(bool) });
+
+            static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
             {
-                var t = Traverse.Create(__instance);
-                Character character = t.Field("character").GetValue<Character>();
-                Character Enemy = __instance.Enemy;
-                float sqrDistance = t.Field("sqrDistance").GetValue<float>();
+                var codes = instructions.ToList();
+                int replaced = 0;
 
-                Item Weapon = __instance.Weapon;
-                ItemComponent WeaponComponent = t.Property("WeaponComponent").GetValue<ItemComponent>();
-
-                var HumanAIController = character?.AIController as HumanAIController;
-
-                float AimAccuracy = 1.0f;
-                float AimSpeed = 1.0f;
-
-                if (HumanAIController != null)
+                if (isFriendly != null)
                 {
-                    var hc = Traverse.Create(HumanAIController);
-                    AimAccuracy = hc.Property("AimAccuracy").GetValue<float>();
-                    AimSpeed = hc.Property("AimSpeed").GetValue<float>();
-                }
-
-                float spreadTimer = t.Field("spreadTimer").GetValue<float>();
-                float visibilityCheckTimer = t.Field("visibilityCheckTimer").GetValue<float>();
-                float aimTimer = t.Field("aimTimer").GetValue<float>();
-                float reloadTimer = t.Field("reloadTimer").GetValue<float>();
-                float holdFireTimer = t.Field("holdFireTimer").GetValue<float>();
-                bool canSeeTarget = t.Field("canSeeTarget").GetValue<bool>();
-                bool AllowHoldFire = __instance.AllowHoldFire;
-
-                Func<bool> holdFireCondition = __instance.holdFireCondition;
-
-                character.CursorPosition = Enemy.WorldPosition;
-
-                if (AimAccuracy < 1)
-                {
-                    spreadTimer += deltaTime * Rand.Range(0.01f, 1f);
-                    float shake = Rand.Range(0.95f, 1.05f);
-                    float offsetAmount = (1 - AimAccuracy) * Rand.Range(300f, 500f);
-                    float distanceFactor = MathUtils.InverseLerp(0, 1000 * 1000, sqrDistance);
-                    float offset = (float)Math.Sin(spreadTimer * shake) * offsetAmount * distanceFactor;
-                    character.CursorPosition += new Vector2(0, offset);
-                    t.Field("spreadTimer").SetValue(spreadTimer);
-                }
-
-                if (character.Submarine != null)
-                {
-                    character.CursorPosition -= character.Submarine.Position;
-                }
-
-                visibilityCheckTimer -= deltaTime;
-                if (visibilityCheckTimer <= 0.0f)
-                {
-                    canSeeTarget = character.CanSeeTarget(Enemy);
-                    visibilityCheckTimer = 0.2f;
-                }
-                t.Field("visibilityCheckTimer").SetValue(visibilityCheckTimer);
-                t.Field("canSeeTarget").SetValue(canSeeTarget);
-
-                if (!canSeeTarget)
-                {
-                    __instance.SetAimTimer(Rand.Range(0.2f, 0.4f) / AimSpeed);
-                    return false;
-                }
-
-                if (Weapon.RequireAimToUse)
-                {
-                    character.SetInput(InputType.Aim, hit: false, held: true);
-                }
-
-                t.Field("hasAimed").SetValue(true);
-
-                if (AllowHoldFire && holdFireTimer > 0)
-                {
-                    holdFireTimer -= deltaTime;
-                    t.Field("holdFireTimer").SetValue(holdFireTimer);
-                    return false;
-                }
-
-                if (aimTimer > 0)
-                {
-                    aimTimer -= deltaTime;
-                    t.Field("aimTimer").SetValue(aimTimer);
-                    return false;
-                }
-
-                sqrDistance = Vector2.DistanceSquared(character.WorldPosition, Enemy.WorldPosition);
-                t.Field("sqrDistance").SetValue(sqrDistance);
-                t.Field("distanceTimer").SetValue(0.2f);
-
-                if (WeaponComponent is MeleeWeapon meleeWeapon)
-                {
-                    bool closeEnough = true;
-                    float sqrRange = meleeWeapon.Range * meleeWeapon.Range;
-
-                    if (character.AnimController.InWater)
+                    MethodInfo blocksLineOfFire = AccessTools.Method(typeof(Patch_Attack), nameof(BlocksLineOfFire));
+                    foreach (CodeInstruction code in codes)
                     {
-                        if (sqrDistance > sqrRange) closeEnough = false;
-                    }
-                    else
-                    {
-                        float xDiff = Math.Abs(Enemy.WorldPosition.X - character.WorldPosition.X);
-                        float yDiff = Math.Abs(Enemy.WorldPosition.Y - character.WorldPosition.Y);
-
-                        if (xDiff > meleeWeapon.Range || yDiff > Math.Max(meleeWeapon.Range, 100))
-                        {
-                            closeEnough = false;
-                        }
-
-                        if (closeEnough && Enemy.WorldPosition.Y < character.WorldPosition.Y && yDiff > 25)
-                        {
-                            HumanAIController?.AnimController?.Crouch();
-                        }
-                    }
-
-                    if (reloadTimer > 0) return false;
-                    if (holdFireCondition != null && holdFireCondition()) return false;
-
-                    if (closeEnough)
-                    {
-                        __instance.UseWeapon(deltaTime);
-                        character.AIController.SteeringManager.Reset();
-                    }
-                    else if (!character.IsFacing(Enemy.WorldPosition))
-                    {
-                        __instance.SetAimTimer(Rand.Range(1f, 1.5f) / AimSpeed);
-                    }
-                }
-                else
-                {
-                    if (WeaponComponent is RepairTool repairTool)
-                    {
-                        float reach = AIObjectiveFixLeak.CalculateReach(repairTool, character);
-                        if (sqrDistance > reach * reach) return false;
-                    }
-
-                    float aimFactor = MathHelper.PiOver2 * (1 - AimAccuracy);
-                    if (VectorExtensions.Angle(VectorExtensions.Forward(Weapon.body.TransformedRotation), Enemy.WorldPosition - Weapon.WorldPosition) < MathHelper.PiOver4 + aimFactor)
-                    {
-                        __instance.UseWeapon(deltaTime);
+                        if (!code.Calls(isFriendly)) continue;
+                        // Stack is (HumanAIController, Character, bool) for both the instance call and our static helper.
+                        code.opcode = OpCodes.Call;
+                        code.operand = blocksLineOfFire;
+                        replaced++;
                     }
                 }
 
-                return false;
+                if (replaced == 0)
+                {
+                    Barotrauma.DebugConsole.AddWarning(
+                        "[Ammo Penetrate Corpse] Couldn't find the friendly line-of-fire check in AIObjectiveCombat.Attack. " +
+                        "Bots will hold fire when teammates are in the way (vanilla behavior).");
+                }
+
+                return codes;
+            }
+
+            static bool BlocksLineOfFire(HumanAIController controller, Character other, bool onlySameTeam)
+            {
+                if (!controller.IsFriendly(other, onlySameTeam)) return false;
+
+                Character shooter = controller.Character;
+                return shooter == null || !ProjectilePassesThrough(shooter, other);
             }
         }
     }
