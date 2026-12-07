@@ -6,6 +6,7 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using Barotrauma;
 using Barotrauma.Items.Components;
+using Barotrauma.LuaCs.Data;
 
 namespace NFF_Harmony
 {
@@ -29,11 +30,56 @@ namespace NFF_Harmony
         public void Dispose()
         {
             harmony.UnpatchSelf();
+            instance = null;
+            friendlyFireSetting = null;
+            warnedMissingSetting = false;
         }
 
         public void OnLoadCompleted() { }
         public void PreInitPatching() { }
-        public void Initialize() { }
+        public void Initialize()
+        {
+            // LuaCs injects the service properties after the constructor, before this runs.
+            instance = this;
+        }
+
+        // Injected by LuaCs (LightInject property injection: public, settable, registered service types).
+        public IConfigService ConfigService { get; set; }
+        public IPluginManagementService PluginManagementService { get; set; }
+
+        // Declared in Config/Settings.xml; shown in the in-game mod settings menu.
+        private const string FriendlyFireSettingName = "FriendlyFire";
+        private static NFFHarmony instance;
+        private static ISettingBase<bool> friendlyFireSetting;
+        private static bool warnedMissingSetting;
+
+        /// <summary>
+        /// The "Friendly Fire" mod setting. When it can't be read, friendly fire stays off (the mod's default).
+        /// </summary>
+        internal static bool FriendlyFireEnabled
+        {
+            get
+            {
+                if (friendlyFireSetting == null || friendlyFireSetting.IsDisposed)
+                {
+                    friendlyFireSetting = instance?.FindBoolSetting(FriendlyFireSettingName);
+                    if (friendlyFireSetting == null && instance != null && !warnedMissingSetting)
+                    {
+                        warnedMissingSetting = true;
+                        Barotrauma.DebugConsole.AddWarning(
+                            $"[Ammo Penetrate Corpse] Couldn't read the '{FriendlyFireSettingName}' setting; friendly fire stays off.");
+                    }
+                }
+                return friendlyFireSetting?.Value ?? false;
+            }
+        }
+
+        private ISettingBase<bool> FindBoolSetting(string name)
+        {
+            if (ConfigService == null || PluginManagementService == null) return null;
+            if (!PluginManagementService.TryGetPackageForPlugin<NFFHarmony>(out ContentPackage package)) return null;
+            return ConfigService.TryGetConfig(package, name, out ISettingBase<bool> setting) ? setting : null;
+        }
 
         /// <summary>
         /// Which characters a projectile fired by <paramref name="shooter"/> flies through.
@@ -45,8 +91,8 @@ namespace NFF_Harmony
             // Dead monsters: projectiles fly through their corpses (return false to disable corpse penetration)
             if (target.IsDead && target.TeamID == CharacterTeamType.None) { return true; }
 
-            // Live characters on the shooter's team: no friendly fire (return false to enable friendly fire)
-            if (!target.IsDead && shooter.TeamID == target.TeamID) { return true; }
+            // Live characters on the shooter's team, unless the "Friendly Fire" setting is on
+            if (!target.IsDead && shooter.TeamID == target.TeamID && !FriendlyFireEnabled) { return true; }
 
             // Defense bots are treated as crew (return false to be able to shoot them)
             if (target.SpeciesName.Value.Equals("defensebot", StringComparison.OrdinalIgnoreCase)) { return true; }
@@ -70,7 +116,7 @@ namespace NFF_Harmony
 
         /// <summary>
         /// Vanilla bots won't fire while a friendly character is in the line of fire. Since our projectiles
-        /// pass through teammates, this swaps that one check in AIObjectiveCombat.Attack so it only counts
+        /// can pass through teammates, this swaps that one check in AIObjectiveCombat.Attack so it only counts
         /// characters the shot would actually hit. The rest of Attack stays vanilla, so it keeps working
         /// when the game changes that method.
         /// </summary>

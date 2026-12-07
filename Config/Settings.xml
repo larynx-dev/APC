@@ -1,0 +1,7 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+  <Settings>
+    <!-- ServerAuthority: in multiplayer the server's value is used and only players with ManageSettings can change it. -->
+    <Setting Name="FriendlyFire" Type="bool" Value="false" NetSync="ServerAuthority" />
+  </Settings>
+</Configuration>

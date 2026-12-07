@@ -1,0 +1,7 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<infotexts language="English" nowhitespace="false" translatedname="English">
+  <!-- LuaCs builds setting text keys as XmlConvert.EncodeLocalName(package name) + "." + setting name, so spaces become _x0020_. -->
+  <Ammo_x0020_Penetrate_x0020_Corpse.FriendlyFire.DisplayName>Friendly Fire</Ammo_x0020_Penetrate_x0020_Corpse.FriendlyFire.DisplayName>
+  <Ammo_x0020_Penetrate_x0020_Corpse.FriendlyFire.Tooltip>If enabled, bullets hit living members of the shooter's team, and bots hold fire when a crewmate is in the way. Monster corpses are still shot through. In multiplayer, the server's setting is used.</Ammo_x0020_Penetrate_x0020_Corpse.FriendlyFire.Tooltip>
+  <Ammo_x0020_Penetrate_x0020_Corpse.FriendlyFire.DisplayCategory>Ammo Penetrate Corpse</Ammo_x0020_Penetrate_x0020_Corpse.FriendlyFire.DisplayCategory>
+</infotexts>

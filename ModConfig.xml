@@ -1,0 +1,6 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- LuaCs only auto-discovers CSharp/Shared when there is no ModConfig.xml, so the sources are declared here too. -->
+<ModConfig>
+  <Assembly Folder="%ModDir%/CSharp/Shared" IsScript="true" />
+  <Config File="%ModDir%/Config/Settings.xml" />
+</ModConfig>
